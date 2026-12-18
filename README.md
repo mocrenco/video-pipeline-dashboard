@@ -20,7 +20,7 @@
 
 ## Запуск
 
-1. Cloudflare: Workers & Pages, Create, Import a repository, выбрать этот репозиторий. Деплой идёт сам при push в `main`.
+1. Сайт: https://video.sohlea.de (старый дашборд остаётся на sohlea.de). Cloudflare: Workers & Pages, Create, Import a repository, выбрать этот репозиторий. Деплой идёт сам при push в `main`.
 2. Worker, Settings, Variables and Secrets: секрет `DASH_PASSWORD` (пароль входа).
 3. На ПК: скопировать папку `receiver` куда угодно, в `settings.json` вписать адрес сайта в `url`, запустить `install.cmd`. Он создаст токен и скопирует его в буфер: вставить в Cloudflare секретом `AGENT_TOKEN`, затем запустить `install.cmd` ещё раз.
 

@@ -7,7 +7,11 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
-  // Served at video-pipeline-dashboard.<account>.workers.dev. To use an own domain, add "routes" with "custom_domain": true.
+  // Cloudflare creates the DNS record and certificate for this subdomain on deploy.
+  // sohlea.de itself stays with the old shop dashboard (mocrenco/mocrenco-dashboard).
+  "routes": [
+    { "pattern": "video.sohlea.de", "custom_domain": true }
+  ],
   "workers_dev": true,
   // No database_id: wrangler creates the database on the first deploy.
   "d1_databases": [

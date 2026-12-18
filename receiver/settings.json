@@ -1,5 +1,5 @@
 {
-  "url": "https://video-pipeline-dashboard.CHANGE-ME.workers.dev",
+  "url": "https://video.sohlea.de",
   "videoRoot": "C:\\Users\\mocre\\Documents\\Claude\\yt-video-transcripts",
   "claude": "claude",
   "claudeArgs": ["--permission-mode", "auto", "--permission-prompts", "none"],
