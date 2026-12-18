@@ -128,7 +128,7 @@ function storyboardPrompt(v) {
 В конце итог на русском до 5 строк. Первой строкой ровно «СТАТУС: выполнено» или «СТАТУС: не выполнено».
 
 Утверждённый сценарий:
-${v.script_en || v.script}`;
+${v.script_en || v.script}${v.fix ? `\n\nЭто переделка: папка проекта уже есть, исправь её, а не начинай с нуля. Что поменять (это важнее всего): ${v.fix}` : ''}`;
 }
 
 function jobFor(v, renderJobs) {
@@ -192,6 +192,11 @@ export async function handleVideos(request, env, url) {
   } else if (action === 'retry') {
     if (v.status !== 'fail') return json({ error: 'not_applicable' }, 409);
     res = await db.prepare(`UPDATE videos SET status = 'queue', progress = 0, act = NULL, note = NULL, updated = ? WHERE id = ? AND status = 'fail'`).bind(now, id).run();
+  } else if (action === 'restoryboard') {
+    // Back from the render to the storyboard, e.g. after new rules or to fix what the contact sheet shows.
+    if (v.step !== 4 || v.status === 'work') return json({ error: 'not_applicable' }, 409);
+    res = await db.prepare(`UPDATE videos SET step = 3, status = 'queue', progress = 0, act = NULL, fix = ?, note = NULL, result = NULL, updated = ? WHERE id = ? AND step = 4 AND status <> 'work'`)
+      .bind(clip(String(body.fix || '').trim(), 2000) || null, now, id).run();
   } else if (action === 'stop') {
     // Stops the current step; the receiver kills the job on its next poll. "Повторить" starts it again.
     res = await db.prepare(`UPDATE videos SET status = 'fail', note = 'Остановлено тобой. Нажми «Повторить», чтобы начать шаг заново.', updated = ? WHERE id = ? AND status IN ('queue','work')`).bind(now, id).run();
@@ -271,7 +276,7 @@ export async function handleAgent(request, env, url) {
       if (text.includes('СТАТУС: не выполнено')) {
         await db.prepare(`UPDATE videos SET status = 'fail', note = 'Claude Code не закончил раскадровку', result = ?, updated = ? WHERE id = ?`).bind(clip(text, 4000), now, id).run();
       } else {
-        await db.prepare(`UPDATE videos SET step = 4, status = 'queue', progress = 0, act = NULL, result = ?, updated = ? WHERE id = ?`).bind(clip(text.replace('СТАТУС: выполнено', '').trim(), 4000), now, id).run();
+        await db.prepare(`UPDATE videos SET step = 4, status = 'queue', progress = 0, act = NULL, fix = NULL, result = ?, updated = ? WHERE id = ?`).bind(clip(text.replace('СТАТУС: выполнено', '').trim(), 4000), now, id).run();
       }
     } else {
       await db.prepare(`UPDATE videos SET status = 'done', progress = 100, act = NULL, result = ?, note = ?, updated = ? WHERE id = ?`)

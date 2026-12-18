@@ -83,6 +83,9 @@ function textBlock(v, which, label) {
   return `<p class="txt">${esc(short(t))}</p><button type="button" class="btn btn--quiet" data-a="read" data-r="${v.id}" data-w="${which}" data-l="${esc(label)}">Читать целиком</button>`;
 }
 
+const backBtn = v => redo['sb' + v.id]
+  ? `<label class="lbl" for="fix${v.id}sb">Что поменять в раскадровке?</label><textarea id="fix${v.id}sb" placeholder="Например: убрать названия, больше деталей"></textarea><div class="pair"><button type="button" class="btn btn--primary" data-a="restoryboard" data-r="${v.id}">Переделать</button><button type="button" class="btn btn--secondary" data-a="sbback" data-r="${v.id}">Отмена</button></div>`
+  : `<button type="button" class="btn btn--quiet" data-a="sbopen" data-r="${v.id}">Переделать раскадровку</button>`;
 const stopBtn = v => `<button type="button" class="btn btn--quiet" data-a="stop" data-r="${v.id}">Стоп</button>`;
 function body(v, i) {
   const st = state(v, i);
@@ -93,7 +96,7 @@ function bodyLive(v, i) {
   const st = state(v, i);
   if (st === 'wait') return `<p class="note">Ждёт шаг ${i}</p>`;
   if (i === 0) return `<p class="txt">${esc(v.idea)}</p>`;
-  if (st === 'fail') return `<p class="note err">${esc(noteText(v.note) || 'Шаг не выполнен')}</p>${v.result ? `<details><summary>Подробно</summary><pre class="tail">${esc(v.result)}</pre></details>` : ''}<button type="button" class="btn btn--primary" data-a="retry" data-r="${v.id}">Повторить</button>`;
+  if (st === 'fail') return `<p class="note err">${esc(noteText(v.note) || 'Шаг не выполнен')}</p>${v.result ? `<details><summary>Подробно</summary><pre class="tail">${esc(v.result)}</pre></details>` : ''}<button type="button" class="btn btn--primary" data-a="retry" data-r="${v.id}">Повторить</button>${i === 4 ? backBtn(v) : ''}`;
   if (i === 1 || i === 2) {
     const which = i === 1 ? 'ru' : 'en', label = i === 1 ? 'Сценарий' : 'После ChatGPT';
     if (st === 'done') return `${textBlock(v, which, label)}<p class="note">Одобрено</p>`;
@@ -108,7 +111,7 @@ function bodyLive(v, i) {
     if (v.status === 'queue') return `${fig(0)}${meter(0)}<p class="note">Жду ПК</p>`;
     return `${fig(v.progress)}${meter(v.progress)}<p class="note">${esc(actText(v, 'Claude Code начинает'))}</p>`;
   }
-  if (st === 'done') return `${fig(100)}${meter(100)}<p class="note">Готово${v.note ? ', ' + esc(noteText(v.note)) : ''}</p><p class="txt path">${esc(v.result)}</p>`;
+  if (st === 'done') return `${fig(100)}${meter(100)}<p class="note">Готово${v.note ? ', ' + esc(noteText(v.note)) : ''}</p><p class="txt path">${esc(v.result)}</p>${backBtn(v)}`;
   if (v.status === 'queue') { const a = rendering(); return `${fig(0)}${meter(0)}<p class="note">${a ? `В очереди. Сейчас идёт «${esc(a.title)}»` : 'Жду ПК'}</p>`; }
   return `${fig(v.progress)}${meter(v.progress)}<p class="note">${esc(actText(v, 'Рендер начинается'))}</p>`;
 }
@@ -186,6 +189,8 @@ document.addEventListener('click', async e => {
   if (a === 'read') { $('#fullTitle').textContent = b.dataset.l; $('#fullText').textContent = b.dataset.w === 'en' ? v.scriptEn : v.script; $('#full').showModal(); return; }
   if (a === 'redo') { redo[id] = true; draw(); document.getElementById('fix' + id)?.focus(); return; }
   if (a === 'back') { delete redo[id]; draw(); return; }
+  if (a === 'sbopen') { redo['sb' + id] = true; draw(); document.getElementById('fix' + id + 'sb')?.focus(); return; }
+  if (a === 'sbback') { delete redo['sb' + id]; draw(); return; }
   if (a === 'ask-hide') { sure = id; draw(); return; }
   if (a === 'nohide') { sure = null; draw(); return; }
   if (a === 'drop') { drafts = drafts.filter(d => d.k != b.dataset.k); saveDrafts(); draw(); return; }
@@ -206,6 +211,7 @@ document.addEventListener('click', async e => {
   }
   if (a === 'retry') ok = await post(`/api/videos/${id}/retry`);
   if (a === 'stop') ok = await post(`/api/videos/${id}/stop`);
+  if (a === 'restoryboard') { ok = await post(`/api/videos/${id}/restoryboard`, { fix: (document.getElementById('fix' + id + 'sb')?.value || '').trim() }); if (ok) delete redo['sb' + id]; }
   if (a === 'hide') { ok = await post(`/api/videos/${id}/hide`); sure = null; }
   b.disabled = false;
   if (document.activeElement) document.activeElement.blur();
