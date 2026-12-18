@@ -131,13 +131,51 @@ function storyboardPrompt(v) {
 ${v.script_en || v.script}${v.fix ? `\n\nЭто переделка: папка проекта уже есть, исправь её, а не начинай с нуля. Что поменять (это важнее всего): ${v.fix}` : ''}`;
 }
 
-function jobFor(v, renderJobs) {
+// Channel memory: every earlier video from the dashboard goes into each Claude/ChatGPT job, so an idea like
+// "continue the last tank video, start where the previous episode ended" points at a real video.
+function lastVersion(md) {
+  // Last data row of the "Versions on screen" table of the ChatGPT result: the machine and year the video ends on.
+  const part = String(md || '').split(/^##\s*Versions on screen.*$/mi)[1];
+  if (!part) return null;
+  const rows = part.split(/^##\s/m)[0].split('\n').map(l => l.trim())
+    .filter(l => l.startsWith('|') && !/^\|[\s:|-]+\|$/.test(l) && !/\|\s*Line\s*\|/i.test(l));
+  return rows.length ? rows[rows.length - 1].replace(/\s*\|\s*/g, ' | ').replace(/^ \| | \| $/g, '').trim() : null;
+}
+
+async function channelContext(db, v) {
+  const rows = (await db.prepare(`SELECT id, title, idea, step, status, project, script, script_en, result, created FROM videos WHERE id <> ? AND hidden = 0 ORDER BY id DESC LIMIT 12`).bind(v.id).all()).results;
+  if (!rows.length) return '';
+  const stage = r => r.step === 4 && r.status === 'done' ? 'ролик готов' : ['', 'сценарий', 'ChatGPT', 'раскадровка', 'рендер'][r.step] || '';
+  const items = rows.map((r, i) => {
+    const end = lastVersion(r.script_en);
+    const lines = [`### Видео №${r.id} (${String(r.created || '').slice(0, 10)}, ${stage(r)}): ${r.title || ''}`,
+      `Идея: ${clip(r.idea, 300)}`,
+      `Проект: shorts-pipeline/projects/${r.project}${r.result ? `, готовый ролик: ${r.result}` : ''}`];
+    if (end) lines.push(`Последняя версия в ролике: ${end}`);
+    // Full final script for the three newest videos; older ones only by summary (their files are on disk).
+    if (i < 3 && (r.script_en || r.script)) lines.push(`Финальный сценарий:\n${clip(r.script_en || r.script, 3500)}`);
+    return lines.join('\n');
+  });
+  return `
+
+КОНТЕКСТ КАНАЛА: прошлые видео с дашборда, новые сверху. «Прошлая серия», «последний ролик», «продолжение» и т.п. в идее значат самое новое подходящее по теме видео из этого списка.
+Если это продолжение: продолжай историю с той машины и того года, где закончилась прошлая серия (первый кадр начинается с её последней сцены), не повторяй уже показанные версии, держи тот же стиль. Если есть доступ к файлам, загляни в storyboard.md и script.json того проекта.
+Другие, более старые проекты (не с дашборда) лежат в shorts-pipeline/projects/ (например tank, planes_*).
+
+${items.join('\n\n')}`;
+}
+
+async function jobFor(db, v, renderJobs) {
   const kind = KIND[v.step];
   const base = { id: v.id, kind, title: v.title, project: v.project };
-  if (kind === 'script') return { ...base, prompt: scriptPrompt(v) };
-  if (kind === 'gpt') return { ...base, ...gptJob(v) };
-  if (kind === 'storyboard') return { ...base, prompt: storyboardPrompt(v) };
-  return { ...base, jobs: renderJobs };
+  if (kind === 'render') return { ...base, jobs: renderJobs };
+  const ctx = await channelContext(db, v).catch(() => '');
+  if (kind === 'script') return { ...base, prompt: scriptPrompt(v) + ctx };
+  if (kind === 'gpt') {
+    const g = gptJob(v);
+    return { ...base, system: g.system, user: g.user + (ctx ? `\n\nChannel context (earlier videos, newest first; text may be in Russian). If the topic is a sequel, the script must continue from where the previous video ended and not repeat its versions:${ctx}` : '') };
+  }
+  return { ...base, prompt: storyboardPrompt(v) + ctx };
 }
 
 /* ---------------- page side ---------------- */
@@ -238,7 +276,7 @@ export async function handleAgent(request, env, url) {
       const next = await db.prepare(`SELECT * FROM videos WHERE status = 'queue' AND hidden = 0 ${rendering || body.renderBusy ? 'AND step <> 4' : ''} ORDER BY updated LIMIT 1`).first();
       if (next) {
         const r = await db.prepare(`UPDATE videos SET status = 'work', progress = 0, act = NULL, note = NULL, updated = ? WHERE id = ? AND status = 'queue' RETURNING *`).bind(now, next.id).first();
-        if (r) job = jobFor(r, Number.isInteger(body.renderJobs) ? body.renderJobs : 2);
+        if (r) job = await jobFor(db, r, Number.isInteger(body.renderJobs) ? body.renderJobs : 2);
       }
     }
     const cancel = running.length
