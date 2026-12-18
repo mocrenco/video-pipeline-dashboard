@@ -1,0 +1,12 @@
+{
+  "url": "https://video-pipeline-dashboard.CHANGE-ME.workers.dev",
+  "videoRoot": "C:\\Users\\mocre\\Documents\\Claude\\yt-video-transcripts",
+  "claude": "claude",
+  "claudeArgs": ["--permission-mode", "auto", "--permission-prompts", "none"],
+  "gptModel": "",
+  "maxParallel": 3,
+  "maxMinutes": 90,
+  "renderMaxMinutes": 360,
+  "renderJobs": 2,
+  "gpuLimit": 85
+}

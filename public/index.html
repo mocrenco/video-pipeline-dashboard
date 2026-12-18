@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Видео-конвейер</title>
+<meta name="description" content="Пять шагов от идеи до готового видео, по строке на каждое видео.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Mona+Sans:wdth,wght@100,400;100,500;125,300&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<header class="bar">
+  <div class="container">
+    <h1>Видео-конвейер</h1>
+    <div class="status">
+      <span>ПК: <b id="pc">…</b></span>
+      <span>GPU: <b id="gpu">–</b></span>
+      <span>Рендер: <b id="rq">свободен</b></span>
+      <a href="/api/logout">Выйти</a>
+    </div>
+  </div>
+</header>
+<main class="container">
+  <div class="intro">
+    <h2>От идеи до видео за пять шагов</h2>
+    <p id="msg" role="status"></p>
+  </div>
+  <noscript><p class="note">Для панели нужен JavaScript.</p></noscript>
+  <div id="rows"><p class="note">Загружаю…</p></div>
+  <button type="button" class="add" id="add"><b>+</b> Новое видео</button>
+  <p class="foot">Рендер идёт по одному видео. Остальные ждут, чтобы ПК не тормозил.</p>
+</main>
+<dialog id="full">
+  <div class="dlg">
+    <h3 id="fullTitle"></h3>
+    <pre id="fullText"></pre>
+    <form method="dialog"><button class="btn btn--secondary" type="submit">Закрыть</button></form>
+  </div>
+</dialog>
+<script>
+{
+const STEPS = [
+  { t: 'Идея', s: 'ты пишешь' },
+  { t: 'Сценарий', s: 'Claude' },
+  { t: 'Улучшение', s: 'ChatGPT' },
+  { t: 'Раскадровка', s: 'Claude Code на ПК' },
+  { t: 'Рендер', s: 'Blender на ПК' }
+];
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let videos = [], agent = null, tokenSet = true, drafts = [], dnext = 1, sure = null, redo = {}, busy = false, timer = null;
+try { drafts = JSON.parse(localStorage.getItem('vp.drafts') || '[]'); dnext = drafts.reduce((m, d) => Math.max(m, d.k + 1), 1); } catch (e) {}
+const saveDrafts = () => { try { localStorage.setItem('vp.drafts', JSON.stringify(drafts)); } catch (e) {} };
+
+const meter = p => `<div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p)}"><span style="transform:scaleX(${p / 100})"></span></div>`;
+const fig = p => `<div class="fig">${Math.round(p)}<small>%</small></div>`;
+const short = (t, n = 420) => { t = String(t || ''); return t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t; };
+const TOOLS = { Read: 'читает', Write: 'пишет', Edit: 'правит', MultiEdit: 'правит', Bash: 'команда', PowerShell: 'команда', Glob: 'ищет файлы', Grep: 'ищет в файлах', TodoWrite: 'обновляет план', TaskCreate: 'план', TaskUpdate: 'план', WebFetch: 'читает страницу', WebSearch: 'ищет в сети', Agent: 'помощник', Task: 'помощник', Skill: 'навык' };
+function actText(v, fallback) {
+  const a = String(v.act || ''); if (!a) return fallback;
+  const [t, x, y] = a.split('|');
+  if (t === 'gpt') return +x ? `ChatGPT пишет: ${x} знаков` : 'Жду ответ ChatGPT';
+  if (t === 'render-prep') return 'Голос и детали';
+  if (t === 'render-asm') return 'Склейка, звук, субтитры';
+  if (t === 'render-shot') return `Кадр ${x} из ${y}`;
+  return (TOOLS[t] || t) + (x ? ': ' + x : '');
+}
+const NOTES = [[/^ChatGPT did not answer/, 'ChatGPT не ответил'], [/^Claude Code stopped \(exit (\S+)\)/, 'Claude Code остановился (код $1)'], [/^Render stopped \(exit (\S+)\)/, 'Рендер остановился (код $1)'], [/^Could not start the job/, 'Не получилось запустить на ПК'], [/^Stopped after (\d+) min/, 'Остановлено: дольше $1 минут'], [/^(\d+) min$/, '$1 мин']];
+const noteText = n => { n = String(n || ''); for (const [re, ru] of NOTES) if (re.test(n)) return n.replace(re, ru); return n; };
+const rendering = () => videos.find(v => v.step === 4 && v.status === 'work');
+
+function state(v, i) {
+  if (i < v.step) return 'done';
+  if (i > v.step) return 'wait';
+  return { queue: 'live', work: 'live', ask: 'ask', fail: 'fail', done: 'done' }[v.status] || 'wait';
+}
+
+function textBlock(v, which, label) {
+  const t = which === 'en' ? v.scriptEn : v.script;
+  return `<p class="txt">${esc(short(t))}</p><button type="button" class="btn btn--quiet" data-a="read" data-r="${v.id}" data-w="${which}" data-l="${esc(label)}">Читать целиком</button>`;
+}
+
+function body(v, i) {
+  const st = state(v, i);
+  if (st === 'wait') return `<p class="note">Ждёт шаг ${i}</p>`;
+  if (i === 0) return `<p class="txt">${esc(v.idea)}</p>`;
+  if (st === 'fail') return `<p class="note err">${esc(noteText(v.note) || 'Шаг не выполнен')}</p>${v.result ? `<details><summary>Подробно</summary><pre class="tail">${esc(v.result)}</pre></details>` : ''}<button type="button" class="btn btn--primary" data-a="retry" data-r="${v.id}">Повторить</button>`;
+  if (i === 1 || i === 2) {
+    const which = i === 1 ? 'ru' : 'en', label = i === 1 ? 'Сценарий' : 'После ChatGPT';
+    if (st === 'done') return `${textBlock(v, which, label)}<p class="note">Одобрено</p>`;
+    if (st === 'live') return v.status === 'queue'
+      ? `${fig(0)}${meter(0)}<p class="note">${v.fix ? 'Переделываю с твоей правкой. ' : ''}Жду ПК</p>`
+      : `${fig(v.progress)}${meter(v.progress)}<p class="note">${esc(actText(v, i === 1 ? 'Claude пишет сценарий' : 'ChatGPT улучшает текст'))}</p>`;
+    if (redo[v.id]) return `${textBlock(v, which, label)}<label class="lbl" for="fix${v.id}">Что поменять?</label><textarea id="fix${v.id}" placeholder="Например: хук короче, больше про войну"></textarea><div class="pair"><button type="button" class="btn btn--primary" data-a="no" data-r="${v.id}">Переделать</button><button type="button" class="btn btn--secondary" data-a="back" data-r="${v.id}">Отмена</button></div>`;
+    return `<p class="note">Нравится?</p>${textBlock(v, which, label)}<div class="pair"><button type="button" class="btn btn--primary" data-a="yes" data-r="${v.id}">Да</button><button type="button" class="btn btn--secondary" data-a="redo" data-r="${v.id}">Нет</button></div>`;
+  }
+  if (i === 3) {
+    if (st === 'done') return `${fig(100)}${meter(100)}<p class="note">Проект ${esc(v.project)}</p>`;
+    if (v.status === 'queue') return `${fig(0)}${meter(0)}<p class="note">Жду ПК</p>`;
+    return `${fig(v.progress)}${meter(v.progress)}<p class="note">${esc(actText(v, 'Claude Code начинает'))}</p>`;
+  }
+  if (st === 'done') return `${fig(100)}${meter(100)}<p class="note">Готово${v.note ? ', ' + esc(noteText(v.note)) : ''}</p><p class="txt path">${esc(v.result)}</p>`;
+  if (v.status === 'queue') { const a = rendering(); return `${fig(0)}${meter(0)}<p class="note">${a ? `В очереди. Сейчас идёт «${esc(a.title)}»` : 'Жду ПК'}</p>`; }
+  return `${fig(v.progress)}${meter(v.progress)}<p class="note">${esc(actText(v, 'Рендер начинается'))}</p>`;
+}
+
+function rowHtml(v) {
+  const del = sure === v.id
+    ? `<button type="button" class="btn btn--secondary" data-a="hide" data-r="${v.id}">Точно убрать</button><button type="button" class="btn btn--quiet" data-a="nohide">Нет</button>`
+    : `<button type="button" class="btn btn--quiet" data-a="ask-hide" data-r="${v.id}">Убрать</button>`;
+  return `<section class="video" aria-labelledby="v${v.id}">
+    <div class="vh"><h3 id="v${v.id}">${esc(v.title)}</h3><span>видео ${v.id}</span><span class="del">${del}</span></div>
+    <ol class="line">${STEPS.map((s, i) => `<li class="st is-${state(v, i)}"><div class="sh"><i>${i + 1}</i><div><h4>${s.t}</h4><small>${s.s}</small></div></div>${body(v, i)}</li>`).join('')}</ol>
+  </section>`;
+}
+
+function draftHtml(d) {
+  return `<section class="video" aria-labelledby="d${d.k}">
+    <div class="vh"><h3 id="d${d.k}">Новое видео</h3><span class="del"><button type="button" class="btn btn--quiet" data-a="drop" data-k="${d.k}">Убрать</button></span></div>
+    <ol class="line">${STEPS.map((s, i) => `<li class="st is-${i ? 'wait' : 'live'}"><div class="sh"><i>${i + 1}</i><div><h4>${s.t}</h4><small>${s.s}</small></div></div>${i ? `<p class="note">Ждёт шаг ${i}</p>` : `<label class="lbl" for="idea${d.k}">Тема видео</label><textarea id="idea${d.k}" data-k="${d.k}" placeholder="Например: вертолёты от Сикорского до сегодня">${esc(d.text)}</textarea><button type="button" class="btn btn--primary" data-a="send" data-k="${d.k}">Отправить</button>`}</li>`).join('')}</ol>
+  </section>`;
+}
+
+function draw() {
+  const keep = {}, focus = document.activeElement?.id;
+  document.querySelectorAll('textarea[id^=fix]').forEach(t => { keep[t.id] = t.value; });
+  $('#rows').innerHTML = videos.length || drafts.length
+    ? videos.map(rowHtml).join('') + drafts.map(draftHtml).join('')
+    : `<div class="empty"><h3>Пока нет видео</h3><p>Нажми плюс внизу и напиши тему.</p></div>`;
+  for (const k in keep) { const t = document.getElementById(k); if (t) t.value = keep[k]; }
+  if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
+  const a = rendering();
+  $('#rq').textContent = a ? a.title : 'свободен';
+  $('#pc').textContent = !tokenSet ? 'токен не задан' : !agent ? 'ещё не подключался' : agent.online ? 'на связи' : 'не на связи';
+  $('#gpu').textContent = agent && agent.online && agent.gpu != null ? `${agent.gpu}%${agent.gpuLimit ? ' из ' + agent.gpuLimit + '%' : ''}` : '–';
+}
+
+const typing = () => document.activeElement?.matches('textarea');
+async function load() {
+  clearTimeout(timer);
+  try {
+    const r = await fetch('/api/videos', { cache: 'no-store' });
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    videos = d.videos; agent = d.agent; tokenSet = d.tokenSet;
+    if (!typing() && !busy) draw();
+    $('#msg').textContent = '';
+  } catch (e) {
+    $('#msg').textContent = 'Нет связи с сервером. Пробую ещё раз.';
+  }
+  const active = videos.some(v => ['queue', 'work'].includes(v.status));
+  if (!document.hidden) timer = setTimeout(load, active ? 3000 : 15000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+
+async function post(path, data) {
+  busy = true;
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) });
+    if (r.status === 401) { location.href = '/login'; return false; }
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) { $('#msg').textContent = out.error === 'limit' ? `Сейчас уже ${out.max} видео в работе.` : 'Не получилось. Обнови страницу и попробуй ещё раз.'; return false; }
+    return out;
+  } catch (e) { $('#msg').textContent = 'Нет связи с сервером.'; return false; }
+  finally { busy = false; }
+}
+
+document.addEventListener('input', e => {
+  const k = e.target.dataset?.k; if (!k) return;
+  const d = drafts.find(x => x.k == k); if (d) { d.text = e.target.value; saveDrafts(); }
+});
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  const a = b.dataset.a, id = +b.dataset.r, v = videos.find(x => x.id === id);
+  if (a === 'read') { $('#fullTitle').textContent = b.dataset.l; $('#fullText').textContent = b.dataset.w === 'en' ? v.scriptEn : v.script; $('#full').showModal(); return; }
+  if (a === 'redo') { redo[id] = true; draw(); document.getElementById('fix' + id)?.focus(); return; }
+  if (a === 'back') { delete redo[id]; draw(); return; }
+  if (a === 'ask-hide') { sure = id; draw(); return; }
+  if (a === 'nohide') { sure = null; draw(); return; }
+  if (a === 'drop') { drafts = drafts.filter(d => d.k != b.dataset.k); saveDrafts(); draw(); return; }
+  b.disabled = true;
+  let ok = false;
+  if (a === 'send') {
+    const d = drafts.find(x => x.k == b.dataset.k), text = (d?.text || '').trim();
+    if (!text) { b.disabled = false; document.getElementById('idea' + b.dataset.k)?.focus(); return; }
+    ok = await post('/api/videos', { idea: text });
+    if (ok) { drafts = drafts.filter(x => x !== d); saveDrafts(); }
+  }
+  if (a === 'yes') ok = await post(`/api/videos/${id}/yes`);
+  if (a === 'no') {
+    const fix = (document.getElementById('fix' + id)?.value || '').trim();
+    if (!fix) { b.disabled = false; document.getElementById('fix' + id)?.focus(); return; }
+    ok = await post(`/api/videos/${id}/no`, { fix });
+    if (ok) delete redo[id];
+  }
+  if (a === 'retry') ok = await post(`/api/videos/${id}/retry`);
+  if (a === 'hide') { ok = await post(`/api/videos/${id}/hide`); sure = null; }
+  b.disabled = false;
+  if (document.activeElement) document.activeElement.blur();
+  load();
+});
+
+$('#add').addEventListener('click', () => {
+  const d = { k: dnext++, text: '' }; drafts.push(d); saveDrafts(); draw();
+  const t = document.getElementById('idea' + d.k); t.scrollIntoView({ block: 'center' }); t.focus({ preventScroll: true });
+});
+draw(); load();
+}
+</script>
+</body>
+</html>

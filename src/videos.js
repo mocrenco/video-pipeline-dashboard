@@ -1,0 +1,272 @@
+// The video pipeline. Each video walks five steps:
+//   0 idea (typed on the page) -> 1 script (Claude Code on the PC) -> 2 improvement (ChatGPT, called from the PC)
+//   -> 3 storyboard (Claude Code on the PC, builds the shorts-pipeline project) -> 4 render (make_short.py on the PC).
+// Steps 1 and 2 stop and wait for a yes or a no from the page. Step 3 goes straight on to the render.
+// Status of the current step: queue (waits for the PC), work (the PC is on it), ask (waits for a yes),
+// done (the video is finished), fail (something broke; the page offers a retry), cancel (removed while working).
+// The page talks to /api/videos (session cookie); the receiver on the PC talks to /api/agent (AGENT_TOKEN).
+// Renders run one at a time: the server hands out a render only when no other video is rendering.
+
+const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+const nowIso = () => new Date().toISOString();
+const clip = (v, n) => (v == null ? null : String(v).slice(0, n));
+const AGENT_ONLINE_MS = 45e3;
+const LOST_MS = 120e3;   // a job the PC stopped reporting on for this long is treated as lost (PC restarted)
+const KIND = { 1: 'script', 2: 'gpt', 3: 'storyboard', 4: 'render' };
+const MAX_ACTIVE = 8;
+
+let ready = false;
+async function ensure(db) {
+  if (ready) return;
+  await db.prepare(`CREATE TABLE IF NOT EXISTS videos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, idea TEXT NOT NULL,
+    step INTEGER NOT NULL, status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, act TEXT,
+    script TEXT, script_en TEXT, fix TEXT, project TEXT, result TEXT, note TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL, updated TEXT NOT NULL)`).run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated TEXT NOT NULL)').run();
+  ready = true;
+}
+
+const view = v => ({
+  id: v.id, title: v.title, idea: v.idea, step: v.step, status: v.status, progress: v.progress, act: v.act,
+  script: v.script, scriptEn: v.script_en, fix: v.fix, project: v.project, result: v.result, note: v.note,
+  created: v.created, updated: v.updated,
+});
+
+// A short title from the idea: its first line, cut at a word.
+function titleOf(idea) {
+  const line = idea.split('\n')[0].trim();
+  if (line.length <= 60) return line;
+  const cut = line.slice(0, 60);
+  return cut.slice(0, Math.max(30, cut.lastIndexOf(' '))) + '…';
+}
+
+// A folder name for the shorts-pipeline project: latin letters, digits and dashes.
+const TRANSLIT = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
+export function projectName(id, title) {
+  const slug = String(title).toLowerCase().split('').map(c => TRANSLIT[c] ?? c).join('')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').split('-').slice(0, 4).join('-');
+  return `v${id}-${slug || 'video'}`;
+}
+
+/* ---------------- what each step asks for ---------------- */
+
+const RULES = `Правила канала (обязательны):
+- Формат: вертикальный 3D-ролик 60–80 секунд, «ты сам это изобрёл».
+- Строгая линейная история по порядку, без прыжков назад и пропусков эпох. Пример для самолётов: братья Райт → Первая мировая → между войнами → Вторая мировая → холодная война → 90-е → сегодня. Войны меняли технику сильнее всего, им по несколько шагов.
+- Главное в ролике: гипнотический плавный морфинг одной версии в следующую. Один объект в кадре, детали съезжают, делятся, сливаются, вырастают; фон эпохи меняется под ним. Картинка меняется каждые 2–3 секунды, статичных кадров нет.
+- Каждая строка: что нового в этом поколении и какая видимая проблема толкает к следующему.
+- Голос только «ты», никогда третье лицо. Модели не называть вслух, годы на экране можно.
+- Конец: развязка и вопрос зрителю «что дальше?» для комментариев.`;
+
+function scriptPrompt(v) {
+  return `Задача с дашборда видео-конвейера. Текущая папка: yt-video-transcripts.
+Сначала прочитай _REFERENCE/BIBLE.md и _REFERENCE/STYLE_BIBLE.md. Они главные.
+Напиши сценарий ролика по идее ниже.
+
+${RULES}
+
+План: сначала запиши шаги списком задач (TodoWrite или TaskCreate) и отмечай каждый выполненным. По нему дашборд показывает процент.
+Файлы не создавай и не меняй. Ответ: только сценарий на русском, без вступлений:
+1) строка «Название: ...»;
+2) нумерованные строки озвучки (то, что звучит), 150–210 слов всего;
+3) список эпох: год, что на экране, как морфится в следующую.
+
+Идея: ${v.idea}
+${v.fix && v.script ? `\nПрошлая версия сценария:\n${v.script}\n\nЧто поменять (это важнее всего): ${v.fix}` : ''}`;
+}
+
+// ChatGPT step, the same job prompt-max does: a short Russian draft in, a detailed English script out.
+const GPT_SYSTEM = `You are the lead writer of a YouTube Shorts channel that makes 60-80 second vertical 3D explainer videos in the "you just invented it" format.
+You get a topic and a Russian draft script. Return one finished script in English, ready for the 3D pipeline.
+
+Rules:
+- Format E "Evolution morph": strict linear history in chronological order, no jumping back, no skipped eras. Wars changed the machines most, so give each war several steps.
+- The core of the video is one object that stays in frame and morphs, hypnotically and smoothly, from one version into the next: parts slide, split, merge, fold away and grow in; the paint flows into the new colour; the era's ground and sky change underneath. At most 1-2 hard cuts. Something visibly changes every 2-3 seconds.
+- Each narration line says what is new in this generation and the visible problem that forces the next change.
+- Narration always in "you", never third person. Never name a model in the voice-over; years may appear on screen.
+- 150-210 narrated words, about 60-70 seconds. Hook in the first 3 seconds.
+- End with a payoff, then a question to the viewer about what comes next, to drive comments.
+
+Return Markdown only, in this order:
+# <Title>
+**Format:** ... **Logline:** ... **Length:** ~N s, N narrated words.
+## Narration script
+Numbered lines, each ending with one cue word in [brackets].
+## Era timeline
+Table: Years | Era | Version on screen | Morph to the next version
+## Morph shot list
+For every morph: which parts change, in what order, synced to which words, how long (2-4 s), camera move.`;
+
+function gptJob(v) {
+  const user = `Topic (Russian): ${v.idea}
+
+Russian draft script:
+${v.script || '(none)'}
+${v.fix && v.script_en ? `\nYour previous English version:\n${v.script_en}\n\nWhat to change (most important): ${v.fix}` : ''}`;
+  return { system: GPT_SYSTEM, user };
+}
+
+function storyboardPrompt(v) {
+  return `Задача с дашборда видео-конвейера. Текущая папка: yt-video-transcripts.
+Сделай раскадровку и 3D-проект ролика в shorts-pipeline по утверждённому сценарию ниже. Рендер целиком НЕ запускай: его запустит дашборд после тебя.
+
+Сначала прочитай _REFERENCE/BIBLE.md, _REFERENCE/STYLE_BIBLE.md и shorts-pipeline/README.md. Посмотри готовый проект shorts-pipeline/projects/planes_fighters как образец.
+Проект: shorts-pipeline/projects/${v.project}. Если папки нет, скопируй projects/starter и удали в копии build/ и output/. Если папка есть, продолжай в ней.
+Нужно: storyboard.md, script.json (голос en-US-AndrewNeural), parts/*.sculta, scenes.py.
+Требования к картинке: стилизация, но не грубый low-poly: фаски, заклёпки, мелкие детали. Плавные переходы с easing. Действие меняется каждые 2–3 секунды, статичных кадров и голых кубов нет. Фон каждой эпохи показывает её войну. Звуковые эффекты тише голоса.
+Проверка: запусти «py make_short.py projects/${v.project} --sheet», посмотри build/sheet.jpg и исправь явные ошибки. Не больше двух кругов проверки.
+
+План: сначала запиши шаги списком задач (TodoWrite или TaskCreate) и отмечай каждый выполненным сразу. По нему дашборд показывает процент.
+В конце итог на русском до 5 строк. Первой строкой ровно «СТАТУС: выполнено» или «СТАТУС: не выполнено».
+
+Утверждённый сценарий:
+${v.script_en || v.script}`;
+}
+
+function jobFor(v, renderJobs) {
+  const kind = KIND[v.step];
+  const base = { id: v.id, kind, title: v.title, project: v.project };
+  if (kind === 'script') return { ...base, prompt: scriptPrompt(v) };
+  if (kind === 'gpt') return { ...base, ...gptJob(v) };
+  if (kind === 'storyboard') return { ...base, prompt: storyboardPrompt(v) };
+  return { ...base, jobs: renderJobs };
+}
+
+/* ---------------- page side ---------------- */
+
+async function agentState(db) {
+  const row = await db.prepare(`SELECT v FROM kv WHERE k = 'agent'`).first();
+  const a = row ? JSON.parse(row.v) : null;
+  return a ? { host: a.host, seen: a.seen, gpu: a.gpu, gpuLimit: a.gpuLimit, online: Date.now() - new Date(a.seen) < AGENT_ONLINE_MS } : null;
+}
+
+export async function handleVideos(request, env, url) {
+  if (!env.DB) return json({ error: 'storage_not_attached' }, 503);
+  await ensure(env.DB);
+  const db = env.DB, parts = url.pathname.split('/').filter(Boolean); // api, videos, :id?, :action?
+
+  if (parts.length === 2 && request.method === 'GET') {
+    const { results } = await db.prepare('SELECT * FROM videos WHERE hidden = 0 ORDER BY id').all();
+    return json({ videos: results.map(view), agent: await agentState(db), tokenSet: !!env.AGENT_TOKEN });
+  }
+  if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  if (!(request.headers.get('Content-Type') || '').includes('application/json')) return json({ error: 'json_required' }, 415);
+  const body = await request.json().catch(() => null) || {}, now = nowIso();
+
+  if (parts.length === 2) {
+    const idea = String(body.idea || '').trim();
+    if (!idea) return json({ error: 'empty' }, 400);
+    if (idea.length > 4000) return json({ error: 'too_long' }, 413);
+    const active = await db.prepare(`SELECT COUNT(*) AS n FROM videos WHERE hidden = 0 AND status IN ('queue','work','ask')`).first();
+    if (active.n >= MAX_ACTIVE) return json({ error: 'limit', max: MAX_ACTIVE }, 409);
+    const title = titleOf(idea);
+    const row = await db.prepare(`INSERT INTO videos (title, idea, step, status, created, updated) VALUES (?, ?, 1, 'queue', ?, ?) RETURNING *`)
+      .bind(title, idea, now, now).first();
+    await db.prepare('UPDATE videos SET project = ? WHERE id = ?').bind(projectName(row.id, title), row.id).run();
+    return json({ video: view({ ...row, project: projectName(row.id, title) }) }, 201);
+  }
+
+  const id = +parts[2], action = parts[3];
+  if (!Number.isInteger(id)) return json({ error: 'bad_id' }, 400);
+  const v = await db.prepare('SELECT * FROM videos WHERE id = ?').bind(id).first();
+  if (!v) return json({ error: 'not_found' }, 404);
+  let res;
+  if (action === 'yes') {
+    // A yes on the script sends it to ChatGPT; a yes on ChatGPT's version starts the storyboard.
+    if (v.status !== 'ask' || ![1, 2].includes(v.step)) return json({ error: 'not_applicable' }, 409);
+    res = await db.prepare(`UPDATE videos SET step = step + 1, status = 'queue', progress = 0, act = NULL, fix = NULL, note = NULL, updated = ? WHERE id = ? AND status = 'ask'`).bind(now, id).run();
+  } else if (action === 'no') {
+    // A no redoes the same step, with the note of what to change.
+    if (v.status !== 'ask' || ![1, 2].includes(v.step)) return json({ error: 'not_applicable' }, 409);
+    const fix = String(body.fix || '').trim();
+    if (!fix) return json({ error: 'empty' }, 400);
+    res = await db.prepare(`UPDATE videos SET status = 'queue', progress = 0, act = NULL, fix = ?, note = NULL, updated = ? WHERE id = ? AND status = 'ask'`).bind(clip(fix, 2000), now, id).run();
+  } else if (action === 'retry') {
+    if (v.status !== 'fail') return json({ error: 'not_applicable' }, 409);
+    res = await db.prepare(`UPDATE videos SET status = 'queue', progress = 0, act = NULL, note = NULL, updated = ? WHERE id = ? AND status = 'fail'`).bind(now, id).run();
+  } else if (action === 'hide') {
+    // Removing a video that the PC works on stops that work first; the receiver sees "cancel" on its next poll.
+    res = await db.prepare(`UPDATE videos SET hidden = 1, status = CASE WHEN status IN ('queue','work') THEN 'cancel' ELSE status END, updated = ? WHERE id = ?`).bind(now, id).run();
+  } else return json({ error: 'unknown_action' }, 404);
+  return res.meta.changes ? json({ ok: true }) : json({ error: 'not_applicable' }, 409);
+}
+
+/* ---------------- receiver side ---------------- */
+
+export async function handleAgent(request, env, url) {
+  if (!env.DB) return json({ error: 'storage_not_attached' }, 503);
+  if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  await ensure(env.DB);
+  const db = env.DB, body = await request.json().catch(() => null) || {}, now = nowIso();
+  const path = url.pathname.slice('/api/agent/'.length);
+
+  // Heartbeat + the next job + what to stop, every few seconds.
+  // body: {host, running: [video ids], capacity, gpu, gpuLimit, renderJobs}
+  if (path === 'poll') {
+    const running = Array.isArray(body.running) ? body.running.filter(Number.isInteger) : [];
+    const gpu = Number.isFinite(body.gpu) ? Math.max(0, Math.min(100, Math.round(body.gpu))) : null;
+    const gpuLimit = Number.isFinite(body.gpuLimit) ? Math.round(body.gpuLimit) : null;
+    await db.prepare(`INSERT INTO kv (k, v, updated) VALUES ('agent', ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated = excluded.updated`)
+      .bind(JSON.stringify({ host: clip(body.host, 60), seen: now, gpu, gpuLimit, running: running.length }), now).run();
+
+    // Work the server thinks the PC has, but the PC does not report: the PC restarted or the receiver died.
+    const held = (await db.prepare(`SELECT id FROM videos WHERE status = 'work' AND updated < ?`).bind(new Date(Date.now() - LOST_MS).toISOString()).all()).results;
+    for (const r of held) if (!running.includes(r.id)) {
+      await db.prepare(`UPDATE videos SET status = 'fail', note = 'ПК перестал отвечать (перезагрузка?). Нажми «Повторить».', updated = ? WHERE id = ? AND status = 'work'`).bind(now, r.id).run();
+    }
+
+    let job = null;
+    if (Number.isInteger(body.capacity) && body.capacity > 0) {
+      // Oldest waiting video first. A render waits while another video renders.
+      const rendering = await db.prepare(`SELECT id FROM videos WHERE step = 4 AND status = 'work'`).first();
+      const next = await db.prepare(`SELECT * FROM videos WHERE status = 'queue' AND hidden = 0 ${rendering || body.renderBusy ? 'AND step <> 4' : ''} ORDER BY updated LIMIT 1`).first();
+      if (next) {
+        const r = await db.prepare(`UPDATE videos SET status = 'work', progress = 0, act = NULL, note = NULL, updated = ? WHERE id = ? AND status = 'queue' RETURNING *`).bind(now, next.id).first();
+        if (r) job = jobFor(r, Number.isInteger(body.renderJobs) ? body.renderJobs : 2);
+      }
+    }
+    const cancel = running.length
+      ? (await db.prepare(`SELECT id FROM videos WHERE (status = 'cancel' OR hidden = 1) AND id IN (${running.map(() => '?').join(',')})`).bind(...running).all()).results.map(r => r.id)
+      : [];
+    return json({ job, cancel });
+  }
+
+  // Progress or result of one job: POST /api/agent/videos/:id {kind, status: work|done|fail, progress?, act?, result?, note?}
+  const m = path.match(/^videos\/(\d+)$/);
+  if (!m) return json({ error: 'not_found' }, 404);
+  const id = +m[1], v = await db.prepare('SELECT * FROM videos WHERE id = ?').bind(id).first();
+  if (!v) return json({ error: 'not_found' }, 404);
+  if (v.status !== 'work' || (body.kind && body.kind !== KIND[v.step])) return json({ ok: false, status: v.status }); // stopped or moved on meanwhile
+  const progress = Number.isFinite(body.progress) ? Math.max(0, Math.min(100, body.progress)) : v.progress;
+
+  if (body.status === 'work') {
+    await db.prepare('UPDATE videos SET progress = ?, act = COALESCE(?, act), updated = ? WHERE id = ?')
+      .bind(progress, clip(body.act, 200), now, id).run();
+  } else if (body.status === 'fail') {
+    await db.prepare(`UPDATE videos SET status = 'fail', note = ?, result = COALESCE(?, result), updated = ? WHERE id = ?`)
+      .bind(clip(body.note, 300) || 'Шаг не выполнен', clip(body.result, 4000), now, id).run();
+  } else if (body.status === 'done') {
+    const text = String(body.result || '').trim();
+    if (v.step === 1) {
+      if (!text) return json({ error: 'empty_result' }, 400);
+      const name = text.match(/^\s*Название:\s*(.+)$/m);
+      await db.prepare(`UPDATE videos SET status = 'ask', progress = 100, act = NULL, script = ?, title = COALESCE(?, title), updated = ? WHERE id = ?`)
+        .bind(clip(text, 20000), name ? clip(name[1].trim(), 120) : null, now, id).run();
+    } else if (v.step === 2) {
+      if (!text) return json({ error: 'empty_result' }, 400);
+      await db.prepare(`UPDATE videos SET status = 'ask', progress = 100, act = NULL, script_en = ?, updated = ? WHERE id = ?`).bind(clip(text, 40000), now, id).run();
+    } else if (v.step === 3) {
+      // Claude Code says in its first line whether the storyboard is really done.
+      if (text.includes('СТАТУС: не выполнено')) {
+        await db.prepare(`UPDATE videos SET status = 'fail', note = 'Claude Code не закончил раскадровку', result = ?, updated = ? WHERE id = ?`).bind(clip(text, 4000), now, id).run();
+      } else {
+        await db.prepare(`UPDATE videos SET step = 4, status = 'queue', progress = 0, act = NULL, result = ?, updated = ? WHERE id = ?`).bind(clip(text.replace('СТАТУС: выполнено', '').trim(), 4000), now, id).run();
+      }
+    } else {
+      await db.prepare(`UPDATE videos SET status = 'done', progress = 100, act = NULL, result = ?, note = ?, updated = ? WHERE id = ?`)
+        .bind(clip(text, 1000), clip(body.note, 300), now, id).run();
+    }
+  } else return json({ error: 'bad_status' }, 400);
+  return json({ ok: true });
+}
