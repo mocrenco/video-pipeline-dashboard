@@ -97,7 +97,7 @@ function Start-Job2($job) {
   $dir = Join-Path $JobsDir $id
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   Get-ChildItem -Path $dir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-  $j = @{ kind = $kind; dir = $dir; started = Get-Date; pos = [long]0; act = ''; todo = $null; tasks = @{ made = 0; done = @{}; gone = @{} }; sig = ''; sent = [datetime]::MinValue; project = [string]$job.project }
+  $j = @{ kind = $kind; dir = $dir; started = Get-Date; pos = [long]0; act = ''; turns = 0; todo = $null; tasks = @{ made = 0; done = @{}; gone = @{} }; sig = ''; sent = [datetime]::MinValue; project = [string]$job.project }
 
   if ($kind -eq 'script' -or $kind -eq 'storyboard') {
     $claude = Find-Claude
@@ -174,8 +174,11 @@ function Read-Stream($j) {
   $j.pos += $end + 1
   foreach ($line in $Utf8.GetString($buf, 0, $end).Split("`n")) {
     $line = $line.Trim()
-    if ($line -notmatch '^\{\s*"type"\s*:\s*"assistant"') { continue }
+    # The CLI does not keep "type" first in the object: look for it anywhere, then check the parsed value.
+    if (-not $line.Contains('"type":"assistant"')) { continue }
     try { $ev = $line | ConvertFrom-Json } catch { continue }
+    if ($ev.type -ne 'assistant') { continue }
+    $j.turns++
     $sub = [bool]$ev.parent_tool_use_id
     foreach ($c in @($ev.message.content)) {
       if (-not $c -or $c.type -ne 'tool_use') { continue }
@@ -200,7 +203,12 @@ function Claude-Progress($j) {
   $total = 0; $done = 0
   if ($j.todo) { $total = [int]$j.todo.total; $done = [int]$j.todo.done }
   elseif ($j.tasks.made -gt 0) { $total = [int]($j.tasks.made - $j.tasks.gone.Count); $done = [int]$j.tasks.done.Count }
-  if ($total -le 0) { return 3 }
+  if ($total -le 0) {
+    # No plan list in this session: a curve on elapsed time that nears 95 and never reaches it.
+    $typical = if ($j.kind -eq 'storyboard') { 1500 } else { 90 }
+    $t = ((Get-Date) - $j.started).TotalSeconds
+    return [math]::Min(95, [math]::Round(3 + 92 * (1 - [math]::Exp(-$t / $typical))))
+  }
   if ($done -gt $total) { $done = $total }
   return [math]::Min(95, [math]::Round(5 + 90 * $done / $total))
 }
@@ -287,7 +295,10 @@ function Finish-Job([int]$id) {
     $raw = Read-Text (Join-Path $j.dir 'out.json') 0
     $res = $null
     $lines = $raw -split "`r?`n"
-    for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match '^\{\s*"type"\s*:\s*"result"') { try { $res = $lines[$i] | ConvertFrom-Json } catch {}; break } }
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+      if (-not $lines[$i].Contains('"type":"result"')) { continue }
+      try { $o = $lines[$i] | ConvertFrom-Json; if ($o.type -eq 'result') { $res = $o; break } } catch {}
+    }
     if (-not $res -or $null -eq $res.result -or $res.is_error) {
       $tail = ((Read-Text (Join-Path $j.dir 'err.txt') 1000) + "`n" + $(if ($res) { [string]$res.result } else { $raw.Substring([math]::Max(0, $raw.Length - 1000)) })).Trim()
       Report $id $j.kind @{ status = 'fail'; note = "Claude Code stopped (exit $code)"; result = $tail }
