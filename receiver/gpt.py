@@ -6,7 +6,8 @@ Writes  <folder>/progress.json {"chars": n} while it streams, <folder>/out.md at
 Exit code 0 = success; on failure the reason is in <folder>/err.txt.
 
 The key comes from the environment variable OPENAI_API_KEY, the same one the prompt-max skill uses.
-The model: job.json "model", else the one set on line 1 of the prompt-max gen.py, else gpt-5.
+The model: job.json "model", else the one set on line 1 of the prompt-max gen.py, else gpt-6-luna.
+If OpenAI says that model does not exist, the newest general gpt- model the key can use is taken instead.
 No packages needed: only the Python standard library.
 """
 import json
@@ -14,6 +15,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -30,7 +32,19 @@ def pick_model(job):
             return m.group(1)
     except Exception:
         pass
-    return "gpt-5"
+    return "gpt-6-luna"
+
+
+def newest_model(base, key):
+    """When the chosen model is gone: the newest general chat model this key can use."""
+    req = urllib.request.Request(base + "/v1/models", headers={"Authorization": "Bearer " + key})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        data = json.loads(res.read().decode("utf-8"))["data"]
+    skip = ("mini", "nano", "audio", "realtime", "image", "tts", "transcribe", "search", "embedding", "instruct", "codex", "oss")
+    ok = [m for m in data if m["id"].startswith("gpt-") and not any(w in m["id"] for w in skip)]
+    if not ok:
+        raise SystemExit("no usable chat model for this key")
+    return max(ok, key=lambda m: m.get("created", 0))["id"]
 
 
 def main():
@@ -48,7 +62,18 @@ def main():
     req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(body).encode("utf-8"),
                                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     out, last = [], 0.0
-    with urllib.request.urlopen(req, timeout=300) as res:
+    try:
+        res = urllib.request.urlopen(req, timeout=300)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")
+        if e.code != 404 or "model" not in detail:
+            raise SystemExit(f"HTTP {e.code} {detail[:500]}")
+        body["model"] = newest_model(base, key)
+        (folder / "model.txt").write_text(body["model"], encoding="utf-8")
+        req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(body).encode("utf-8"),
+                                     headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        res = urllib.request.urlopen(req, timeout=300)
+    with res:
         for raw in res:
             line = raw.decode("utf-8", "replace").strip()
             if not line.startswith("data:"):
