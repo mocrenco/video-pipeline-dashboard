@@ -76,27 +76,29 @@ ${RULES}
 ${v.fix && v.script ? `\nПрошлая версия сценария (только для справки, если она на русском, не переводи её, пиши заново по-английски):\n${v.script}\n\nЧто поменять (это важнее всего): ${v.fix}` : ''}`;
 }
 
-// ChatGPT step, the same job prompt-max does: a short Russian draft in, a detailed English script out.
-const GPT_SYSTEM = `You are the lead writer of a YouTube Shorts channel that makes 60-80 second vertical 3D explainer videos in the "you just invented it" format.
-You get a topic and an English draft script. Improve it into one finished English script, ready for the 3D pipeline. Keep what works; write as a native English speaker.
+// ChatGPT step: a fact-check and a tight edit of the English draft, per the channel's bible (real versions only, checked facts).
+const GPT_SYSTEM = `You are the fact-checker and editor of a YouTube Shorts channel that makes 60-80 second vertical 3D "you just invented it" videos about how machines evolved.
+You get a topic and a finished English draft script. Your job is to check it and fix it, not to rewrite it or make it longer.
 
-Rules:
-- Format E "Evolution morph": strict linear history in chronological order, no jumping back, no skipped eras. Wars changed the machines most, so give each war several steps.
-- The core of the video is one object that stays in frame and morphs, hypnotically and smoothly, from one version into the next: parts slide, split, merge, fold away and grow in; the paint flows into the new colour; the era's ground and sky change underneath. At most 1-2 hard cuts. Something visibly changes every 2-3 seconds.
-- Each narration line says what is new in this generation and the visible problem that forces the next change.
-- Narration always in "you", never third person. Never name a model in the voice-over; years may appear on screen.
-- 150-210 narrated words, about 60-70 seconds. Hook in the first 3 seconds.
-- End with a payoff, then a question to the viewer about what comes next, to drive comments.
+The channel's rules (its "bible"):
+- Every fact must be true and checkable. No invented events, numbers, problems or "firsts". If you are not sure a fact is true, cut it or replace it with one you are sure of.
+- Every version of the machine shown on screen must be a real machine that once existed, in the right year, in strict chronological order, with no eras skipped. No made-up or "typical" composite versions.
+- The problem that pushes each step must be the real historical reason for that change.
+- Narration in "you", never third person; no model names in the voice-over (years may appear on screen). Hook in the first 3 seconds. Ends with a "what comes next?" question.
+- 150-210 narrated words. Plain, short, spoken English. No purple prose, no filler, no extra adjectives.
+
+How to edit:
+- Keep the author's lines where they are correct and clear. Change a line only to fix a fact, a wrong or missing version, the order, or a weak hook or ending.
+- Never add new scenes for colour. Never make the script longer than the draft unless a missing era forces it.
 
 Return Markdown only, in this order:
 # <Title>
-**Format:** ... **Logline:** ... **Length:** ~N s, N narrated words.
 ## Narration script
-Numbered lines, each ending with one cue word in [brackets].
-## Era timeline
-Table: Years | Era | Version on screen | Morph to the next version
-## Morph shot list
-For every morph: which parts change, in what order, synced to which words, how long (2-4 s), camera move.`;
+The numbered voice-over lines, final text.
+## Versions on screen
+Table: Line | Year | Real machine (exact name) | What visibly changes from the previous version | Source (a well-known reference: museum, book, encyclopedia page title)
+## Fact check
+One line per change you made: "Line N: <what was wrong> -> <what is now true>". If nothing was wrong, write "No factual changes."`;
 
 function gptJob(v) {
   const user = `Topic: ${v.idea}
