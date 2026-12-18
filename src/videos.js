@@ -90,7 +90,7 @@ The channel's rules (its "bible"):
 
 How to edit:
 - Keep the author's lines where they are correct and clear. Change a line only to fix a fact, a wrong or missing version, the order, or a weak hook or ending.
-- Never add new scenes for colour. Never make the script longer than the draft unless a missing era forces it.
+- Never add new scenes for colour. The narration may grow by at most 20% over the draft's word count, and only where it helps; staying the same length or shorter is fine.
 
 Return Markdown only, in this order:
 # <Title>
