@@ -66,18 +66,19 @@ function scriptPrompt(v) {
 
 ${RULES}
 
-Файлы не создавай и не меняй. Ответ: только сценарий на русском, без вступлений:
-1) строка «Название: ...»;
-2) нумерованные строки озвучки (то, что звучит), 150–210 слов всего;
-3) список эпох: год, что на экране, как морфится в следующую.
+ЯЗЫК: весь сценарий сразу пиши на английском, как носитель языка. Озвучка английская. Не пиши по-русски и не переводи с русского: думай и сочиняй сразу по-английски.
+Файлы не создавай и не меняй. Ответ: только сценарий на английском, без вступлений и пояснений:
+1) line "Title: ...";
+2) numbered voice-over lines (what is spoken), 150–210 words in total;
+3) era list: year, what is on screen, how it morphs into the next one.
 
-Идея: ${v.idea}
-${v.fix && v.script ? `\nПрошлая версия сценария:\n${v.script}\n\nЧто поменять (это важнее всего): ${v.fix}` : ''}`;
+Идея (может быть на русском): ${v.idea}
+${v.fix && v.script ? `\nПрошлая версия сценария (только для справки, если она на русском, не переводи её, пиши заново по-английски):\n${v.script}\n\nЧто поменять (это важнее всего): ${v.fix}` : ''}`;
 }
 
 // ChatGPT step, the same job prompt-max does: a short Russian draft in, a detailed English script out.
 const GPT_SYSTEM = `You are the lead writer of a YouTube Shorts channel that makes 60-80 second vertical 3D explainer videos in the "you just invented it" format.
-You get a topic and a Russian draft script. Return one finished script in English, ready for the 3D pipeline.
+You get a topic and an English draft script. Improve it into one finished English script, ready for the 3D pipeline. Keep what works; write as a native English speaker.
 
 Rules:
 - Format E "Evolution morph": strict linear history in chronological order, no jumping back, no skipped eras. Wars changed the machines most, so give each war several steps.
@@ -98,9 +99,9 @@ Table: Years | Era | Version on screen | Morph to the next version
 For every morph: which parts change, in what order, synced to which words, how long (2-4 s), camera move.`;
 
 function gptJob(v) {
-  const user = `Topic (Russian): ${v.idea}
+  const user = `Topic: ${v.idea}
 
-Russian draft script:
+Draft script:
 ${v.script || '(none)'}
 ${v.fix && v.script_en ? `\nYour previous English version:\n${v.script_en}\n\nWhat to change (most important): ${v.fix}` : ''}`;
   return { system: GPT_SYSTEM, user };
@@ -249,7 +250,7 @@ export async function handleAgent(request, env, url) {
     const text = String(body.result || '').trim();
     if (v.step === 1) {
       if (!text) return json({ error: 'empty_result' }, 400);
-      const name = text.match(/^\s*Название:\s*(.+)$/m);
+      const name = text.match(/^\s*(?:\*\*)?(?:Title|Название)(?:\*\*)?:\s*(?:\*\*)?(.+?)(?:\*\*)?\s*$/m);
       await db.prepare(`UPDATE videos SET status = 'ask', progress = 100, act = NULL, script = ?, title = COALESCE(?, title), updated = ? WHERE id = ?`)
         .bind(clip(text, 20000), name ? clip(name[1].trim(), 120) : null, now, id).run();
     } else if (v.step === 2) {
