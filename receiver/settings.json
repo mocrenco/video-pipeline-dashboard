@@ -2,7 +2,19 @@
   "url": "https://video.sohlea.de",
   "videoRoot": "C:\\Users\\mocre\\Documents\\Claude\\yt-video-transcripts",
   "claude": "claude",
-  "claudeArgs": ["--permission-mode", "auto", "--permission-prompts", "none"],
+  "claudeArgs": [
+    "--permission-mode",
+    "auto",
+    "--permission-prompts",
+    "none"
+  ],
+  "scriptArgs": [
+    "--model",
+    "claude-opus-5-5",
+    "--effort",
+    "medium"
+  ],
+  "storyboardArgs": [],
   "gptModel": "",
   "maxParallel": 3,
   "maxMinutes": 90,

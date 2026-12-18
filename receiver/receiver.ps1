@@ -105,6 +105,9 @@ function Start-Job2($job) {
     $prompt = Join-Path $dir 'prompt.txt'
     [IO.File]::WriteAllText($prompt, [string]$job.prompt, $Utf8)
     $cargs = @('-p', '--output-format', 'stream-json', '--verbose') + @($Cfg.claudeArgs)
+    # Per-step extras from settings.json, e.g. scriptArgs: --model claude-opus-5-5 --effort medium
+    $extra = $Cfg.($kind + 'Args')
+    if ($extra) { $cargs += @($extra) }
     $env:PLAYWRIGHT_MCP_HEADLESS = 'true'
     $line = '"' + $claude + '" ' + ($cargs -join ' ') + ' < "' + $prompt + '" > "' + (Join-Path $dir 'out.json') + '" 2> "' + (Join-Path $dir 'err.txt') + '"'
     $j.proc = Start-Cmd $line $VideoRoot

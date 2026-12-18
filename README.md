@@ -29,6 +29,7 @@
 ## settings.json приёмщика
 
 - `videoRoot`: папка `yt-video-transcripts` (в ней `_REFERENCE` и `shorts-pipeline`).
+- `scriptArgs`, `storyboardArgs`: свои флаги Claude Code для шага. Сценарий: Opus 5.5, effort medium. Раскадровка: модель по умолчанию.
 - `maxParallel`: сколько шагов сразу (рендер всё равно один).
 - `renderJobs`: сколько процессов Blender в одном рендере. Меньше = легче для ПК. По умолчанию 2.
 - `gpuLimit`: порог GPU, который показывает сайт.
