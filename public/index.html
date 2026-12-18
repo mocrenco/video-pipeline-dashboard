@@ -83,7 +83,13 @@ function textBlock(v, which, label) {
   return `<p class="txt">${esc(short(t))}</p><button type="button" class="btn btn--quiet" data-a="read" data-r="${v.id}" data-w="${which}" data-l="${esc(label)}">Читать целиком</button>`;
 }
 
+const stopBtn = v => `<button type="button" class="btn btn--quiet" data-a="stop" data-r="${v.id}">Стоп</button>`;
 function body(v, i) {
+  const st = state(v, i);
+  if (st === 'live' && i > 0) return bodyLive(v, i) + stopBtn(v);
+  return bodyLive(v, i);
+}
+function bodyLive(v, i) {
   const st = state(v, i);
   if (st === 'wait') return `<p class="note">Ждёт шаг ${i}</p>`;
   if (i === 0) return `<p class="txt">${esc(v.idea)}</p>`;
@@ -199,6 +205,7 @@ document.addEventListener('click', async e => {
     if (ok) delete redo[id];
   }
   if (a === 'retry') ok = await post(`/api/videos/${id}/retry`);
+  if (a === 'stop') ok = await post(`/api/videos/${id}/stop`);
   if (a === 'hide') { ok = await post(`/api/videos/${id}/hide`); sure = null; }
   b.disabled = false;
   if (document.activeElement) document.activeElement.blur();

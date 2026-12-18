@@ -109,6 +109,8 @@ function Start-Job2($job) {
     $extra = $Cfg.($kind + 'Args')
     if ($extra) { $cargs += @($extra) }
     $env:PLAYWRIGHT_MCP_HEADLESS = 'true'
+    # Never fall back to another model: the session, its helper agents and anything it starts use this one.
+    if ($Cfg.model) { $env:ANTHROPIC_MODEL = [string]$Cfg.model; $env:CLAUDE_CODE_SUBAGENT_MODEL = [string]$Cfg.model }
     $line = '"' + $claude + '" ' + ($cargs -join ' ') + ' < "' + $prompt + '" > "' + (Join-Path $dir 'out.json') + '" 2> "' + (Join-Path $dir 'err.txt') + '"'
     $j.proc = Start-Cmd $line $VideoRoot
   }

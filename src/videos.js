@@ -188,6 +188,9 @@ export async function handleVideos(request, env, url) {
   } else if (action === 'retry') {
     if (v.status !== 'fail') return json({ error: 'not_applicable' }, 409);
     res = await db.prepare(`UPDATE videos SET status = 'queue', progress = 0, act = NULL, note = NULL, updated = ? WHERE id = ? AND status = 'fail'`).bind(now, id).run();
+  } else if (action === 'stop') {
+    // Stops the current step; the receiver kills the job on its next poll. "Повторить" starts it again.
+    res = await db.prepare(`UPDATE videos SET status = 'fail', note = 'Остановлено тобой. Нажми «Повторить», чтобы начать шаг заново.', updated = ? WHERE id = ? AND status IN ('queue','work')`).bind(now, id).run();
   } else if (action === 'hide') {
     // Removing a video that the PC works on stops that work first; the receiver sees "cancel" on its next poll.
     res = await db.prepare(`UPDATE videos SET hidden = 1, status = CASE WHEN status IN ('queue','work') THEN 'cancel' ELSE status END, updated = ? WHERE id = ?`).bind(now, id).run();
@@ -230,7 +233,7 @@ export async function handleAgent(request, env, url) {
       }
     }
     const cancel = running.length
-      ? (await db.prepare(`SELECT id FROM videos WHERE (status = 'cancel' OR hidden = 1) AND id IN (${running.map(() => '?').join(',')})`).bind(...running).all()).results.map(r => r.id)
+      ? (await db.prepare(`SELECT id FROM videos WHERE (status <> 'work' OR hidden = 1) AND id IN (${running.map(() => '?').join(',')})`).bind(...running).all()).results.map(r => r.id)
       : [];
     return json({ job, cancel });
   }
