@@ -15,7 +15,7 @@
     "medium"
   ],
   "storyboardArgs": [],
-  "gptModel": "",
+  "gptModel": "gpt-6.1-terra",
   "maxParallel": 3,
   "maxMinutes": 90,
   "renderMaxMinutes": 360,

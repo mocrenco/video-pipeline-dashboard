@@ -6,7 +6,7 @@ Writes  <folder>/progress.json {"chars": n} while it streams, <folder>/out.md at
 Exit code 0 = success; on failure the reason is in <folder>/err.txt.
 
 The key comes from the environment variable OPENAI_API_KEY, the same one the prompt-max skill uses.
-The model: job.json "model", else the one set on line 1 of the prompt-max gen.py, else gpt-6-luna.
+The model: job.json "model", else the one set on line 1 of the prompt-max gen.py, else gpt-6.1-terra.
 If OpenAI says that model does not exist, the newest general gpt- model the key can use is taken instead.
 No packages needed: only the Python standard library.
 """
@@ -32,7 +32,7 @@ def pick_model(job):
             return m.group(1)
     except Exception:
         pass
-    return "gpt-6-luna"
+    return "gpt-6.1-terra"
 
 
 def newest_model(base, key):
