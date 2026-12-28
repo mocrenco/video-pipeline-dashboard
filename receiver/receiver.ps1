@@ -105,7 +105,7 @@ function Start-Job2($job) {
     $prompt = Join-Path $dir 'prompt.txt'
     [IO.File]::WriteAllText($prompt, [string]$job.prompt, $Utf8)
     $cargs = @('-p', '--output-format', 'stream-json', '--verbose') + @($Cfg.claudeArgs)
-    # Per-step extras from settings.json, e.g. scriptArgs: --model claude-opus-5-5 --effort medium
+    # Per-step extras from settings.json, e.g. scriptArgs: --model claude-opus-5-6 --effort medium
     $extra = $Cfg.($kind + 'Args')
     if ($extra) { $cargs += @($extra) }
     $env:PLAYWRIGHT_MCP_HEADLESS = 'true'
